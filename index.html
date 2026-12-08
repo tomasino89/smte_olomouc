@@ -1,0 +1,56 @@
+<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Olomouc | Osobní doprava</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f0f5f6;color:#133843;font:16px system-ui}main{max-width:1450px;margin:auto;padding:3vw}header,nav{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}h1{font-size:clamp(23px,3vw,38px);margin:0}h2{font-size:19px;margin:0 0 16px}button{cursor:pointer;border:0;font:inherit;color:inherit;background:white;padding:10px 16px;border-radius:5px}button[aria-pressed=true]{background:#104d5c;color:white}article{display:grid;grid-template-columns:1.6fr 1fr;background:white;border-radius:12px;overflow:hidden}#map{min-height:530px}aside{padding:24px}.row{display:grid;grid-template-columns:42% 1fr 3em;align-items:center;text-align:left;width:100%;padding:7px 3px;font-size:14px}.row:hover,.selected{background:#eaf5f4}.row b{text-align:right}i{display:block;background:#148578;height:12px;border-radius:2px}.selected i{background:#bc501e}footer,p{font-size:14px;line-height:1.6}footer{margin-top:15px}hr{border:none;border-top:1px solid #d6e6e8;margin:22px 0}#notice{color:#963710;font-weight:bold}a{color:#125966}@media(max-width:800px){article{display:block}#map{min-height:380px}aside{padding:15px}}
+</style>
+<main><header><h1>Osobní doprava v Olomouci</h1><nav><button aria-pressed="true" id="q15">15 min</button><button aria-pressed="false" id="q30">30 min</button></nav></header>
+<p id="time">Načítám data CITIQ…</p><p id="notice" role="status"></p>
+<article><div id="map"></div><aside><h2 id="title"></h2><div id="bars"></div><hr><h2 id="detail"></h2><div id="history"></div><p id="sum"></p></aside></article>
+<footer>Větší kruh značí více osobních aut. Oranžová označuje vybraný profil, šedá chybějící údaj. U každého profilu sledujeme hlavní směr jednoho sčítače. Časy odpovídají značkám API v pásmu Europe/Prague. Zdroj – <a href="https://iot.citiq.cloud/public-sensors/api/gis-feed/">CITIQ</a>.</footer></main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const el=id=>document.getElementById(id);
+const map=L.map('map').setView([49.595,17.25],12);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
+const points=L.layerGroup().addTo(map);
+let data, selected, minutes=15, failed=false;
+const date=t=>new Date(t*1000).toLocaleString('cs-CZ',{timeZone:'Europe/Prague',day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit'});
+function row(parent,name,value,max,profile){
+ const r=document.createElement(profile?'button':'div');
+ r.className='row'+(profile===selected?' selected':'');
+ const label=document.createElement('span'),bar=document.createElement('i'),n=document.createElement('b');
+ label.textContent=name;bar.style.width=(100*(value??0)/max)+'%';n.textContent=value??'—';
+ if(profile)r.onclick=()=>{selected=profile;draw()};
+ r.append(label,bar,n);el(parent).append(r);
+}
+function draw(){
+ if(!data)return;
+ const key='auta'+minutes, features=data.features;
+ const max=Math.max(1,...features.map(f=>f.properties[key]??0));
+ const chosen=features.find(f=>f.properties.profil===selected)||features[0];
+ const a=chosen.properties;selected=a.profil;
+ el('title').textContent='Osobní auta za '+minutes+' minut';
+ el('time').textContent='Časy měření • '+(minutes===30?date(data.stamp-900)+' a ':'')+date(data.stamp)+' • '+features.filter(f=>f.properties[key]!=null).length+' z '+features.length+' profilů s úplnými daty';
+ el('notice').textContent=failed||data.error?'Obnova selhala. Zobrazen je poslední dostupný stav.':Date.now()/1000-data.stamp>1800?'Poslední měření je starší než 30 minut.':'';
+ points.clearLayers();el('bars').replaceChildren();el('history').replaceChildren();
+ for(const f of [...features].sort((x,y)=>(y.properties[key]??-1)-(x.properties[key]??-1))){
+  const p=f.properties,v=p[key],color=v==null?'#79818a':p.profil===selected?'#bc501e':'#087c70';
+  const marker=L.circleMarker([...f.geometry.coordinates].reverse(),{radius:Math.sqrt(24+4*(v??0)),color,weight:2,fillOpacity:.7}).addTo(points);
+  const tip=document.createElement('span');tip.textContent=p.nazev+' · '+(v??'bez dat');marker.bindTooltip(tip);
+  marker.on('click',()=>{selected=p.profil;draw()});row('bars',p.nazev,v,max,p.profil);
+ }
+ el('detail').textContent=a.nazev+' · směr '+(a.smer??'–');
+ const scale=Math.max(1,a.pred15??0,a.auta15??0);
+ if(minutes===30)row('history',date(data.stamp-900),a.pred15,scale);
+ row('history',date(data.stamp),a.auta15,scale);
+ el('sum').textContent=a[key]==null?'Neúplné měření':('Počet osobních aut za '+minutes+' min · '+a[key]);
+}
+for(const m of [15,30])el('q'+m).onclick=()=>{minutes=m;for(const n of [15,30])el('q'+n).setAttribute('aria-pressed',n===m);draw()};
+async function refresh(){
+ try{const res=await fetch('/data.geojson',{cache:'no-store'});if(!res.ok)throw Error();data=await res.json();failed=false}
+ catch(e){failed=true;if(!data)el('time').textContent='Data CITIQ nejsou dostupná. Další pokus proběhne za minutu.'}
+ draw();setTimeout(refresh,failed||data?.error?60000:300000)
+}
+refresh();
+</script></html>
